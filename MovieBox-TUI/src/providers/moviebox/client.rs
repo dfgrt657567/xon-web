@@ -17,7 +17,7 @@ const HOST_POOL: &[&str] = &[
     "https://api.inmoviebox.com",
 ];
 
-const RETRY_STATUS_CODES: &[u16] = &[406, 407, 429, 500, 502, 503, 504];
+const RETRY_STATUS_CODES: &[u16] = &[403, 406, 407, 429, 500, 502, 503, 504];
 
 #[derive(thiserror::Error, Debug)]
 pub enum ScraperError {

@@ -162,34 +162,55 @@ async fn handle_conn(stream: TcpStream) {
         write_json(&mut wr, json!({"ok": true})).await;
     } else if path == "/api/homepage" {
         let tab = q.get("tab").map(String::as_str).unwrap_or("all");
-        if tab == "all" {
-            let mut merged = Vec::new();
-            let mut seen = HashSet::new();
-            let mut first_err = String::new();
-            for t in ["0", "1", "2"] {
-                match svc().homepage(t, 1).await {
-                    Ok((items, _)) => {
+        let mut merged = Vec::new();
+        let mut seen = HashSet::new();
+        let mut first_err = String::new();
+        let tabs: &[&str] = if tab == "all" { &["0", "1", "2"] } else { &[tab] };
+        for t in tabs {
+            match svc().homepage(t, 1).await {
+                Ok((items, _)) => {
+                    for it in items {
+                        let key = format!("{:?}:{}", it.id.provider, it.id.value);
+                        if seen.insert(key) {
+                            merged.push(it);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_empty() {
+                        first_err = e;
+                    }
+                }
+            }
+        }
+        if merged.is_empty() {
+            let queries: &[&str] = match tab {
+                "1" => &["marvel", "batman", "inception"],
+                "2" => &["hindi", "spider", "drama"],
+                _ => &["2025", "2026", "avengers", "hindi"],
+            };
+            for qstr in queries {
+                let (r1, r2) = tokio::join!(
+                    svc().search_typed(ProviderKind::FourKHdHub, qstr, 1),
+                    svc().search_typed(ProviderKind::Dramachi, qstr, 1),
+                );
+                for res in [r1, r2] {
+                    if let Ok(items) = res {
                         for it in items {
-                            if seen.insert(it.id.value.clone()) {
+                            let key = format!("{:?}:{}", it.id.provider, it.id.value);
+                            if seen.insert(key) {
                                 merged.push(it);
                             }
                         }
                     }
-                    Err(e) => {
-                        if first_err.is_empty() {
-                            first_err = e;
-                        }
-                    }
+                }
+                if merged.len() >= 40 {
+                    break;
                 }
             }
-            let ok = !merged.is_empty() || first_err.is_empty();
-            write_json(&mut wr, json!({"type":"catalog","ok":ok,"error":if ok {""} else {&first_err},"data":merged})).await;
-        } else {
-            match svc().homepage(tab, 1).await {
-                Ok((items, _)) => write_json(&mut wr, json!({"type":"catalog","ok":true,"data":items})).await,
-                Err(e) => write_json(&mut wr, json!({"type":"catalog","ok":false,"error":e})).await,
-            }
         }
+        let ok = !merged.is_empty() || first_err.is_empty();
+        write_json(&mut wr, json!({"type":"catalog","ok":ok,"error":if ok {""} else {&first_err},"data":merged})).await;
     } else if path == "/api/search" {
         let query = q.get("q").cloned().unwrap_or_default();
         let mut merged = Vec::new();
