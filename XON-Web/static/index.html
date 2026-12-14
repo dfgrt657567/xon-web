@@ -704,12 +704,42 @@ function hideXonLoader() {
   if (l) l.classList.add('hidden');
 }
 
+let webPlayTimer = null;
+function clearWebPlayTimer() {
+  if (webPlayTimer) { clearTimeout(webPlayTimer); webPlayTimer = null; }
+}
+
+function tryNextWebMirror(reason) {
+  clearWebPlayTimer();
+  if (!USE_WEB_VIDEO || !state.releases || !state.releases.length) {
+    hideXonLoader();
+    showGlobalToast(reason || 'Stream failed to load.');
+    return;
+  }
+  state.triedStreams = state.triedStreams || new Set();
+  const next = getBestStreamIndices(state.triedStreams);
+  if (next) {
+    showXonLoader('Trying another source...');
+    playStream(next[0], next[1], true);
+  } else {
+    hideXonLoader();
+    showGlobalToast('Browser cannot play this format (MKV/HEVC). Try another movie or use XON.exe / XON.apk!');
+  }
+}
+
 function playWebVideo(url, subUrl) {
   const v = document.getElementById('webVideo');
   if (!v) return;
+  clearWebPlayTimer();
   showXonLoader('Connecting to stream...');
   v.style.display = 'block';
   stopWebVideo();
+  webPlayTimer = setTimeout(function() {
+    const l = document.getElementById('xonLoader');
+    if (l && !l.classList.contains('hidden')) {
+      tryNextWebMirror('Stream timed out');
+    }
+  }, 12000);
   if (url.indexOf('.mpd') !== -1 && window.dashjs) {
     dashPlayer = dashjs.MediaPlayer().create();
     dashPlayer.updateSettings({
@@ -795,8 +825,13 @@ if (USE_WEB_VIDEO) {
       document.getElementById('playPauseBtn').textContent = v.paused ? 'Play' : 'Pause';
     });
     v.addEventListener('ended', function() { triggerUpNext(); });
-    v.addEventListener('playing', function() { hideXonLoader(); });
-    v.addEventListener('canplay', function() { hideXonLoader(); });
+    v.addEventListener('playing', function() { clearWebPlayTimer(); hideXonLoader(); });
+    v.addEventListener('canplay', function() { clearWebPlayTimer(); hideXonLoader(); });
+    v.addEventListener('error', function() {
+      if (v.src || dashPlayer || hlsPlayer) {
+        tryNextWebMirror('Format not supported in browser');
+      }
+    });
     v.addEventListener('waiting', function() {
       document.getElementById('timeTxt').textContent = fmtTime(state.pos) + ' / ' + fmtTime(state.dur) + '  (Buffering...)';
     });
@@ -1375,16 +1410,35 @@ function parseQualityScore(qStr) {
   return m ? parseInt(m[1], 10) : 720;
 }
 
-function getBestStreamIndices() {
-  let bestR = 0, bestM = 0, bestScore = -1;
+function getBestStreamIndices(excludeSet) {
+  let bestR = -1, bestM = 0, bestScore = -1e9;
   state.releases.forEach((r, ri) => {
-    const score = parseQualityScore(r.quality || r.filename);
-    if (r.mirrors && r.mirrors.length && score > bestScore) {
-      bestScore = score;
-      bestR = ri;
-      bestM = 0;
+    const name = String(r.filename || r.quality || '').toLowerCase();
+    let base = parseQualityScore(r.quality || r.filename);
+    if (USE_WEB_VIDEO) {
+      if (name.indexOf('.mp4') !== -1 || name.indexOf('.m3u8') !== -1 || name.indexOf('.mpd') !== -1) base += 10000;
+      if (name.indexOf('x264') !== -1 || name.indexOf('h264') !== -1 || name.indexOf('avc') !== -1) base += 4000;
+      if (name.indexOf('remux') !== -1 || name.indexOf('x265') !== -1 || name.indexOf('hevc') !== -1 || name.indexOf('10bit') !== -1 || name.indexOf('truehd') !== -1) base -= 5000;
+      if (name.indexOf('.mkv') !== -1) base -= 2000;
     }
+    (r.mirrors || []).forEach((m, mi) => {
+      const key = `${ri}:${mi}`;
+      if (excludeSet && excludeSet.has(key)) return;
+      const mUrl = String(m.resolver_url || m.label || '').toLowerCase();
+      let score = base;
+      if (USE_WEB_VIDEO) {
+        if (m.direct_file) score += 6000;
+        if (mUrl.indexOf('.mp4') !== -1 || mUrl.indexOf('.m3u8') !== -1) score += 8000;
+        if (mUrl.indexOf('.mkv') !== -1) score -= 2000;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestR = ri;
+        bestM = mi;
+      }
+    });
   });
+  if (bestR === -1) return excludeSet ? null : [0, 0];
   return [bestR, bestM];
 }
 
@@ -1553,10 +1607,13 @@ function confirmNextEp() {
   playNextEpisode();
 }
 
-function playStream(ri, mi) {
+function playStream(ri, mi, isFallback) {
   const r = state.releases[ri];
   const m = r && r.mirrors && r.mirrors[mi];
   if (!r || !m) return;
+  if (!isFallback) state.triedStreams = new Set();
+  state.triedStreams = state.triedStreams || new Set();
+  state.triedStreams.add(`${ri}:${mi}`);
   cancelNextEp();
 
   if (state.details && state.details.id) {
@@ -1739,6 +1796,8 @@ function handleNativeMessage(msg) {
     requestAnimationFrame(syncVideoRect);
   } else if (msg.type === 'play_url') {
     playWebVideo(msg.url, msg.subtitle);
+  } else if (msg.type === 'play_error') {
+    tryNextWebMirror(msg.error || 'Mirror failed');
   } else if (msg.type === 'seek_toast') {
     showSeekToast(msg.side || 'R');
   } else if (msg.type === 'toggle_hud') {

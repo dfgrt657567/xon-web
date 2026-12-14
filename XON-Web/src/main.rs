@@ -279,9 +279,15 @@ async fn handle_conn(stream: TcpStream) {
         let direct = req.mirror.get("direct_file").and_then(|v| v.as_bool()).unwrap_or(false);
         if prov == "fourkhdhub" && !direct {
             if let Ok(rel) = serde_json::from_value::<Release>(req.release) {
-                if let Ok(src) = svc().resolve_fourk_release(&rel, ResolutionIntent::Playback).await {
-                    url = src.url;
-                    hdrs = src.headers;
+                match svc().resolve_fourk_release(&rel, ResolutionIntent::Playback).await {
+                    Ok(src) if !src.url.is_empty() => {
+                        url = src.url;
+                        hdrs = src.headers;
+                    }
+                    Ok(_) | Err(_) => {
+                        write_json(&mut wr, json!({"type":"play_error","ok":false,"error":"Mirror resolve failed"})).await;
+                        return;
+                    }
                 }
             }
         }
