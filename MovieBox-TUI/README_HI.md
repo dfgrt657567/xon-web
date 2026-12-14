@@ -1,0 +1,85 @@
+> Note: Translations may lag behind the English README.
+
+<div align="center">
+
+# MovieBox-TUI
+
+**स्थानीय मीडिया प्लेयर से फिल्में, टीवी शो और लाइव टीवी सर्च करने, डाउनलोड और स्ट्रीम करने का टर्मिनल इंटरफेस।**
+
+[English](README.md) | [বাংলা](README_BN.md) | [हिन्दी](README_HI.md) | [Español](README_ES.md)
+
+[![CI](https://img.shields.io/github/actions/workflow/status/mesamirh/MovieBox-Tui/ci.yml?branch=main&label=CI&logo=github&style=flat)](https://github.com/mesamirh/MovieBox-Tui/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/moviebox-tui.svg?logo=rust&style=flat)](https://crates.io/crates/moviebox-tui)
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg?style=flat)](#लाइसेंस-और-गोपनीयता)
+[![Telegram](https://img.shields.io/badge/Telegram-Channel-2CA5E0?style=flat&logo=telegram&logoColor=white)](https://t.me/getfromme)
+[![Sponsor](https://img.shields.io/badge/Sponsor-Support-EA4AAA?style=flat&logo=githubsponsors&logoColor=white)](docs/sponsors.md)
+</div>
+
+[moviebox-tui-walkthrough.webm](https://github.com/user-attachments/assets/7554a7e5-6ff5-49ec-9d87-f821ea99950e)
+
+## खास फीचर्स
+
+- कई नेटिव प्रोवाइडर्स और कम्युनिटी Stremio ऐड-ऑन्स से फिल्में, टीवी सीरीज, एनीमे और एशियन ड्रामा स्ट्रीम करें।
+- चैनल कैटेगरी, सर्च के साथ M3U प्लेलिस्ट इम्पोर्ट करके लाइव टीवी देखें।
+- प्लेबैक से पहले सीधे स्ट्रीम क्वालिटी (`4K`, `1080p`, `720p`, `480p`, `Auto`) चुनें।
+- कस्टम ऑथेंटिकेशन हेडर और कुकी फॉरवर्डिंग के साथ `mpv`, `VLC`, या `IINA` में सीधे लॉन्च करें।
+- एपिसोड और पूरे सीजन के लिए HTTP रेंज पॉज और रिज्यूम के साथ मल्टी-सेगमेंट डाउनलोड करें।
+- प्लेबैक या डाउनलोड से पहले इंटरैक्टिव पिकर से कई भाषाओं के सबटाइटल ट्रैक चुनें।
+- Vim नेविगेशन, माउस इंटरैक्शन, स्लैश कमांड (`/help`, `/settings`), और 10 इन-बिल्ट थीम्स का उपयोग करें।
+- ऑटोमैटिक टेक्स्ट फॉलबैक के साथ नेटिव Kitty, Sixel और iTerm2 पोस्टर रेंडरिंग।
+- कंटिन्यू-वॉचिंग टाइमस्टैम्प, वॉच हिस्ट्री और फेवरेट्स स्थानीय डिस्क पर सुरक्षित रहते हैं, बिना किसी टेलीमेट्री के।
+
+## पूर्व-आवश्यकताएं
+
+- मीडिया प्लेयर: `mpv`, `VLC`, या `IINA` (macOS) / कोई भी बाहरी वीडियो प्लेयर (Android)।
+- पोस्टर: Sixel, Kitty, या iTerm2 सपोर्ट वाला टर्मिनल (Ghostty, Kitty, WezTerm, iTerm2, foot, Windows Terminal v1.22+)।
+- DASH प्लेबैक (IINA) और डाउनलोड: `yt-dlp` और `ffmpeg` (MovieBox DASH डाउनलोड के लिए आवश्यक, और macOS पर IINA में DASH प्लेबैक के लिए `yt-dlp` आवश्यक)।
+
+## इंस्टॉलेशन
+macOS / Linux / Termux:
+```bash
+curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
+```
+
+Windows (PowerShell):
+```powershell
+irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps1 | iex
+```
+
+Homebrew, Scoop, Cargo, सत्यापन और हटाने सहित पूरी जानकारी: [docs/installation.md](docs/installation.md) देखें।
+
+## शुरुआत कैसे करें
+
+```bash
+moviebox-tui
+```
+
+- सर्च करने के लिए कोई भी टाइटल टाइप करें, प्ले करने के लिए `Enter` दबाएं।
+- शॉर्टकट्स के लिए `?` दबाएं, सेटिंग्स के लिए `/settings` टाइप करें, या डायरेक्ट इंस्टॉल अपडेट करने के लिए `moviebox-tui update` चलाएं।
+
+## डॉक्यूमेंटेशन
+
+विस्तृत गाइड और आर्किटेक्चर संदर्भ [**mesamirh.github.io/MovieBox-Tui**](https://mesamirh.github.io/MovieBox-Tui/) पर या [`docs/`](docs/) डायरेक्टरी में उपलब्ध हैं:
+
+| गाइड | विवरण |
+| :--- | :--- |
+| [कीबोर्ड और कंट्रोल्स](docs/controls.md) | कीबाइंडिंग्स, vim नेविगेशन, सर्च और शॉर्टकट्स |
+| [कॉन्फ़िगरेशन](docs/config.md) | सेटिंग्स, थीम कस्टमाइज़ेशन और कॉन्फ़िगरेशन विकल्प |
+| [कंटेंट प्रोवाइडर्स](docs/providers.md) | नेटिव स्क्रेपर्स (MovieBox, 4KHDHub, Dramachi, BDIX) |
+| [Stremio ऐड-ऑन्स](docs/addons-mode.md) | कम्युनिटी ऐड-ऑन इंस्टॉलेशन, मैनिफेस्ट URL और स्ट्रीम रेजोल्यूशन |
+| [मीडिया प्लेयर्स](docs/players.md) | प्लेयर डिटेक्शन, लॉन्च ऑप्शंस और फ्लैग्स |
+| [लाइव टीवी और IPTV](docs/tv-mode.md) | M3U प्लेलिस्ट इम्पोर्ट, चैनल सर्च और लाइव स्ट्रीमिंग |
+| [डाउनलोड](docs/downloads.md) | पॉज और रिज्यूम के साथ मल्टी-सेगमेंट HTTP रेंज डाउनलोड |
+
+## प्रायोजक और योगदान
+
+- MovieBox-TUI को प्रायोजित करने में रुचि रखते हैं? [प्रायोजन विकल्प और शर्तें](docs/sponsors.md) देखें।
+- पुल रिक्वेस्ट सबमिट करने से पहले [CONTRIBUTING.md](CONTRIBUTING.md) देखें या [GitHub Issues](https://github.com/mesamirh/MovieBox-Tui/issues) पर बग रिपोर्ट करें।
+
+## लाइसेंस और गोपनीयता
+
+[MIT](LICENSE-MIT) या [Apache-2.0](LICENSE-APACHE) के तहत लाइसेंस प्राप्त। MovieBox-TUI कोई टेलीमेट्री या एनालिटिक्स एकत्र नहीं करता; हिस्ट्री, फेवरेट्स और कॉन्फ़िगरेशन स्थानीय डिस्क पर रहते हैं।
+
+## अस्वीकरण (Disclaimer)
+
+यह प्रोजेक्ट किसी भी मीडिया को होस्ट या स्टोर नहीं करता है। यह सार्वजनिक रूप से उपलब्ध स्ट्रीम्स चलाने का एक स्वतंत्र क्लाइंट है; उपयोगकर्ता स्थानीय कानूनों का पालन करने के लिए स्वयं जिम्मेदार हैं।

@@ -1,0 +1,478 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Cargo.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  check-version:
+    name: Check Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      is_new: ${{ steps.check.outputs.is_new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/get-version
+        id: ver
+      - name: Check whether release exists
+        id: check
+        run: |
+
+          if OUT=$(gh release view "v$VERSION" --repo "${{ github.repository }}" --json id 2>&1); then
+            echo "is_new=false" >> $GITHUB_OUTPUT
+            echo "Release v$VERSION already exists. Skipping build."
+          elif echo "$OUT" | grep -qi "not found"; then
+            echo "is_new=true" >> $GITHUB_OUTPUT
+            echo "New version v$VERSION detected."
+          else
+            echo "::error::gh release view failed: $OUT"
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+
+  preflight:
+    name: Release preflight
+    needs: check-version
+    if: needs.check-version.outputs.is_new == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+          cache-prefix-key: "release-preflight"
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - name: Audit dependencies
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit -D warnings
+      - name: Install nextest
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-nextest
+      - name: Test suite
+        env:
+          MOVIEBOX_CONFIG_DIR: ${{ runner.temp }}/mb_config
+          MOVIEBOX_DATA_DIR: ${{ runner.temp }}/mb_data
+        run: cargo nextest run --all-features --locked
+      - run: cargo package --locked
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [check-version, preflight]
+    if: needs.check-version.outputs.is_new == 'true'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: armv7-unknown-linux-musleabihf
+            os: ubuntu-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+          cache-prefix-key: "release-build-${{ matrix.target }}"
+
+      - name: Install cross
+        if: matrix.os == 'ubuntu-latest'
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cross@0.2.5
+
+      - name: Build Linux binary
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          RUSTFLAGS="-C link-arg=-Wl,-z,now -C link-arg=-Wl,-z,noexecstack --remap-path-prefix=${{ github.workspace }}/=."
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
+            RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-z,max-page-size=65536"
+          fi
+          export RUSTFLAGS
+          cross build --release --all-features --locked --target ${{ matrix.target }}
+      - name: Build macOS or Windows binary
+        if: matrix.os != 'ubuntu-latest'
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}/=."
+        run: cargo build --release --all-features --locked --target ${{ matrix.target }}
+
+      - name: Install QEMU for AArch64 smoke test
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: sudo apt-get update && (sudo apt-get install -y qemu-user-binfmt || sudo apt-get install -y qemu-user-static)
+
+      - name: Smoke-test produced Unix binary
+        if: matrix.os != 'windows-latest' && matrix.target != 'armv7-unknown-linux-musleabihf'
+        run: target/${{ matrix.target }}/release/moviebox-tui --version
+
+      - name: Validate aarch64 ELF segment page alignment
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          BIN="target/${{ matrix.target }}/release/moviebox-tui"
+          python3 -c '
+          import subprocess, sys
+          out = subprocess.check_output(["readelf", "-lW", sys.argv[1]], text=True)
+          for line in out.splitlines():
+              if line.strip().startswith("LOAD"):
+                  align = int(line.split()[-1], 16)
+                  if align < 65536:
+                      sys.exit(f"PT_LOAD alignment {hex(align)} is less than 64KB (0x10000)")
+          print("Verified PT_LOAD segments aligned to >= 64KB")
+          ' "$BIN"
+      - name: Smoke-test produced Windows binary
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: .\target\${{ matrix.target }}\release\moviebox-tui.exe --version
+
+      - name: Archive Unix
+        if: matrix.os != 'windows-latest'
+        run: |
+          STAGE_DIR=$(mktemp -d)
+          cp target/${{ matrix.target }}/release/moviebox-tui "$STAGE_DIR/"
+          cp LICENSE-* "$STAGE_DIR/" || true
+
+          if [ "${{ matrix.target }}" == "x86_64-unknown-linux-musl" ]; then
+            OUT_FILE=MovieBox_Linux_x64.tar.gz
+          elif [ "${{ matrix.target }}" == "aarch64-unknown-linux-musl" ]; then
+            OUT_FILE=MovieBox_Linux_arm64.tar.gz
+          elif [ "${{ matrix.target }}" == "armv7-unknown-linux-musleabihf" ]; then
+            OUT_FILE=MovieBox_Linux_armv7.tar.gz
+          elif [ "${{ matrix.target }}" == "x86_64-apple-darwin" ]; then
+            OUT_FILE=MovieBox_macOS_x64.tar.gz
+          elif [ "${{ matrix.target }}" == "aarch64-apple-darwin" ]; then
+            OUT_FILE=MovieBox_macOS_arm64.tar.gz
+          else
+            OUT_FILE=moviebox-tui-${{ matrix.target }}.tar.gz
+          fi
+          python3 scripts/dist.py archive "$OUT_FILE" "$STAGE_DIR"
+
+
+      - name: Archive Windows
+        if: matrix.os == 'windows-latest'
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP "stage-win"
+          Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\moviebox-tui.exe" "$stageDir\"
+          $licenses = Get-ChildItem "LICENSE-*" -ErrorAction SilentlyContinue
+          if ($licenses) {
+            Copy-Item $licenses.FullName "$stageDir\"
+          } else {
+            Write-Host "No license files found"
+          }
+          if ("${{ matrix.target }}" -eq "aarch64-pc-windows-msvc") {
+            python scripts/dist.py archive MovieBox_Windows_arm64.zip $stageDir
+          } else {
+            python scripts/dist.py archive MovieBox_Windows_x64.zip $stageDir
+          }
+
+      - name: Attest artifact (Unix)
+        if: matrix.os != 'windows-latest'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: "*.tar.gz"
+      - name: Attest artifact (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: "*.zip"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: |
+            *.tar.gz
+            *.zip
+          retention-days: 1
+
+  build-macos-universal:
+    name: Build macOS Universal
+    needs: [check-version, build]
+    if: needs.check-version.outputs.is_new == 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download x86_64 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: binary-x86_64-apple-darwin
+          path: x86_64
+
+      - name: Download aarch64 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: binary-aarch64-apple-darwin
+          path: aarch64
+
+      - name: Create Universal Binary
+        run: |
+          mkdir -p universal/dist
+          tar -xzf x86_64/MovieBox_macOS_x64.tar.gz -C x86_64/
+          tar -xzf aarch64/MovieBox_macOS_arm64.tar.gz -C aarch64/
+          lipo -create -output universal/dist/moviebox-tui x86_64/moviebox-tui aarch64/moviebox-tui
+          cp LICENSE-* universal/dist/ || true
+          universal/dist/moviebox-tui --version
+          python3 scripts/dist.py archive MovieBox_macOS_Universal.tar.gz universal/dist
+
+
+      - name: Attest artifact
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: "MovieBox_macOS_Universal.tar.gz"
+
+      - name: Upload Universal Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-universal-apple-darwin
+          path: MovieBox_macOS_Universal.tar.gz
+          retention-days: 1
+
+  build-android:
+    name: Build Android (aarch64-linux-android)
+    needs: [check-version, preflight]
+    if: needs.check-version.outputs.is_new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-linux-android
+          cache-prefix-key: "release-build-android-aarch64"
+
+      - uses: ./.github/actions/setup-android-ndk
+
+      - name: Build Android binary
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}/=."
+        run: cargo build --release --all-features --locked --target aarch64-linux-android
+
+      - name: Validate Android ELF headers
+        run: |
+          BIN="target/aarch64-linux-android/release/moviebox-tui"
+          readelf -lW "$BIN" | grep -F "PHDR" || { echo "::error::Missing PT_PHDR"; exit 1; }
+          readelf -lW "$BIN" | grep -F "/system/bin/linker64" || { echo "::error::Missing Android PT_INTERP"; exit 1; }
+
+      - name: Archive Android
+        run: |
+          STAGE_DIR=$(mktemp -d)
+          cp target/aarch64-linux-android/release/moviebox-tui "$STAGE_DIR/"
+          cp LICENSE-* "$STAGE_DIR/" || true
+          python3 scripts/dist.py archive MovieBox_Android_arm64.tar.gz "$STAGE_DIR"
+
+
+      - name: Attest artifact
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: "MovieBox_Android_arm64.tar.gz"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-aarch64-linux-android
+          path: MovieBox_Android_arm64.tar.gz
+          retention-days: 1
+
+  release:
+    name: Create Release
+    needs: [check-version, build, build-macos-universal, build-android]
+    if: needs.check-version.outputs.is_new == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: artifacts
+
+      - name: Extract Release Notes from CHANGELOG.md
+        id: changelog
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          NOTES=$(awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" { flag=1; next }
+            flag && /^## \[/ { flag=0 }
+            flag { print }
+          ' CHANGELOG.md)
+
+          if [ -z "$NOTES" ]; then
+            NOTES=$(awk '
+              /^## \[Unreleased\]/ { flag=1; next }
+              flag && /^## \[/ { flag=0 }
+              flag { print }
+            ' CHANGELOG.md)
+          fi
+
+          if [ -n "$NOTES" ]; then
+            echo "notes<<EOF" >> $GITHUB_OUTPUT
+            echo "$NOTES" >> $GITHUB_OUTPUT
+            echo "EOF" >> $GITHUB_OUTPUT
+            echo "has_notes=true" >> $GITHUB_OUTPUT
+          else
+            echo "has_notes=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Validate all expected release artifacts exist
+        run: |
+          EXPECTED=(
+            "MovieBox_Linux_x64.tar.gz"
+            "MovieBox_Linux_arm64.tar.gz"
+            "MovieBox_Linux_armv7.tar.gz"
+            "MovieBox_Android_arm64.tar.gz"
+            "MovieBox_macOS_Universal.tar.gz"
+            "MovieBox_macOS_arm64.tar.gz"
+            "MovieBox_macOS_x64.tar.gz"
+            "MovieBox_Windows_x64.zip"
+            "MovieBox_Windows_arm64.zip"
+          )
+          for asset in "${EXPECTED[@]}"; do
+            if ! find artifacts -type f -name "$asset" | grep -q .; then
+              echo "::error::Required release artifact '$asset' was not produced."
+              exit 1
+            fi
+            echo "✔ Found required artifact: $asset"
+          done
+
+      - name: Generate checksums
+        run: python3 scripts/dist.py sums artifacts "v${{ needs.check-version.outputs.version }}" SHA256SUMS
+
+      - name: Sign checksums
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::UPDATE_SIGNING_KEY secret is not set; refusing to publish an unsigned release (new clients would refuse to update to it)."
+            exit 1
+          fi
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > /tmp/update-signing.pem
+          openssl pkeyutl -sign -rawin -inkey /tmp/update-signing.pem -in SHA256SUMS -out /tmp/sig.raw
+          base64 -w0 /tmp/sig.raw > SHA256SUMS.sig
+          openssl pkeyutl -verify -rawin -pubin -inkey dist/pubkey.pem -in SHA256SUMS -sigfile /tmp/sig.raw
+          rm -f /tmp/update-signing.pem /tmp/sig.raw
+          test -s SHA256SUMS.sig
+          echo "Signed and verified SHA256SUMS ($(wc -c < SHA256SUMS.sig) bytes of signature)"
+
+      - name: Install Rust for SBOM
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-prefix-key: "release-sbom"
+
+      - name: Generate SBOM
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          meta = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"], text=True))
+          comps = []
+          for pkg in meta["packages"]:
+              comp = {
+                  "type": "library",
+                  "name": pkg["name"],
+                  "version": pkg["version"],
+                  "purl": f"pkg:cargo/{pkg['name']}@{pkg['version']}",
+                }
+              if pkg.get("license"):
+                  comp["licenses"] = [{"license": {"name": pkg["license"]}}]
+              comps.append(comp)
+          bom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1, "components": comps}
+          with open("sbom.cdx.json", "w") as fh:
+              json.dump(bom, fh, indent=1)
+          print(f"Wrote SBOM with {len(comps)} components")
+          PY
+
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            artifacts/**/MovieBox_*.tar.gz
+            artifacts/**/MovieBox_*.zip
+            SHA256SUMS
+            SHA256SUMS.sig
+            sbom.cdx.json
+            install.sh
+            install.ps1
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        with:
+          tag_name: "v${{ needs.check-version.outputs.version }}"
+          name: "v${{ needs.check-version.outputs.version }}"
+          body: ${{ steps.changelog.outputs.notes }}
+          generate_release_notes: ${{ steps.changelog.outputs.has_notes != 'true' }}
+          files: |
+            artifacts/**/MovieBox_*.tar.gz
+            artifacts/**/MovieBox_*.zip
+            SHA256SUMS
+            SHA256SUMS.sig
+            sbom.cdx.json
+            install.sh
+            install.ps1

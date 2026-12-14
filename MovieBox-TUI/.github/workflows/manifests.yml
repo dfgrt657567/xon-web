@@ -1,0 +1,136 @@
+name: Update Package Manifests (Homebrew & Scoop)
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to mirror into Homebrew and Scoop (e.g. v0.1.23)"
+        required: true
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  update-manifests:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Determine ref
+        id: ref
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if ! echo "$INPUT_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
+              echo "::error::Invalid tag '$INPUT_TAG' (expected e.g. v0.1.30)."
+              exit 1
+            fi
+            REF="$INPUT_TAG"
+          else
+            REF="main"
+          fi
+          echo "target_ref=$REF" >> $GITHUB_OUTPUT
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ steps.ref.outputs.target_ref }}
+          fetch-depth: 0
+
+      - uses: ./.github/actions/get-version
+        id: ver
+
+      - name: Skip when no release was published
+        id: release_gate
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="v${{ steps.ver.outputs.version }}"
+          if gh release view "$VERSION" --repo "${{ github.repository }}" --json id > /dev/null 2>&1; then
+            echo "update=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release run finished without publishing $VERSION (no new release). Nothing to do."
+            echo "update=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get Release Data
+        id: release
+        if: ${{ steps.release_gate.outputs.update != 'false' }}
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          VERSION="v${{ steps.ver.outputs.version }}"
+          CLEAN_VERSION="${VERSION#v}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$VERSION" != "$INPUT_TAG" ]; then
+            echo "Cargo.toml version $VERSION does not match requested tag $INPUT_TAG"
+            exit 1
+          fi
+          CURRENT="v$(sed -n 's/.*VERSION = "\([^"]*\)".*/\1/p' Formula/moviebox-tui.rb | head -1)"
+          if [ "$VERSION" = "$CURRENT" ]; then
+            echo "Manifests already at $VERSION; nothing to do."
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          OLDEST="$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | head -1)"
+          if [ "$OLDEST" = "$VERSION" ]; then
+            echo "Target $VERSION is not newer than current manifest $CURRENT; skipping."
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          echo "version=$CLEAN_VERSION" >> $GITHUB_OUTPUT
+          echo "tag=$VERSION" >> $GITHUB_OUTPUT
+
+          bash scripts/verify-sums.sh "$VERSION" "${{ github.repository }}"
+      - name: Update Formula
+        if: ${{ (steps.release_gate.outputs.update != 'false' && steps.release.outputs.skip != 'true') }}
+        run: |
+          FORMULA_FILE="Formula/moviebox-tui.rb"
+          VERSION="${{ steps.release.outputs.version }}"
+          sed -i "s/VERSION = \".*\"/VERSION = \"$VERSION\"/" "$FORMULA_FILE"
+          sed -i "s/MACOS_ARM64_SHA256 = \".*\"/MACOS_ARM64_SHA256 = \"${{ steps.release.outputs.macos_arm64_sha }}\"/" "$FORMULA_FILE"
+          sed -i "s/MACOS_X64_SHA256 = \".*\"/MACOS_X64_SHA256 = \"${{ steps.release.outputs.macos_x64_sha }}\"/" "$FORMULA_FILE"
+          sed -i "s/LINUX_X64_SHA256 = \".*\"/LINUX_X64_SHA256 = \"${{ steps.release.outputs.linux_x64_sha }}\"/" "$FORMULA_FILE"
+          sed -i "s/LINUX_ARM64_SHA256 = \".*\"/LINUX_ARM64_SHA256 = \"${{ steps.release.outputs.linux_arm64_sha }}\"/" "$FORMULA_FILE"
+          sed -i "s/LINUX_ARMV7_SHA256 = \".*\"/LINUX_ARMV7_SHA256 = \"${{ steps.release.outputs.linux_armv7_sha }}\"/" "$FORMULA_FILE"
+
+      - name: Update Scoop Manifest
+        if: ${{ (steps.release_gate.outputs.update != 'false' && steps.release.outputs.skip != 'true') }}
+        run: |
+          MANIFEST="bucket/moviebox-tui.json"
+          VERSION="${{ steps.release.outputs.version }}"
+          WIN_X64_SHA="${{ steps.release.outputs.windows_x64_sha }}"
+          WIN_ARM64_SHA="${{ steps.release.outputs.windows_arm64_sha }}"
+
+          jq --arg ver "$VERSION" \
+             --arg x64 "$WIN_X64_SHA" \
+             --arg arm64 "$WIN_ARM64_SHA" \
+             '.version = $ver |
+              .architecture."64bit".url = "https://github.com/${{ github.repository }}/releases/download/v" + $ver + "/MovieBox_Windows_x64.zip" |
+              .architecture."64bit".hash = $x64 |
+              .architecture."arm64".url = "https://github.com/${{ github.repository }}/releases/download/v" + $ver + "/MovieBox_Windows_arm64.zip" |
+              .architecture."arm64".hash = $arm64' \
+             "$MANIFEST" > "${MANIFEST}.tmp" && mv "${MANIFEST}.tmp" "$MANIFEST"
+
+      - name: Commit and Push Changes
+        if: ${{ (steps.release_gate.outputs.update != 'false' && steps.release.outputs.skip != 'true') }}
+        run: |
+          if git diff --quiet -- Formula/moviebox-tui.rb bucket/moviebox-tui.json; then
+            echo "No manifest changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/moviebox-tui.rb bucket/moviebox-tui.json
+          git commit -m "chore(dist): update formula and scoop manifest to v${{ steps.release.outputs.version }}"
+          git pull --rebase origin main
+          git push origin HEAD:main
