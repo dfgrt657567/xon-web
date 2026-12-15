@@ -804,9 +804,9 @@ function playWebVideo(url, subUrl) {
   const v = document.getElementById('webVideo');
   if (!v) return;
   clearWebPlayTimer();
+  stopWebVideo();
   showXonLoader('Connecting to stream...');
   v.style.display = 'block';
-  stopWebVideo();
   webPlayTimer = setTimeout(function() {
     const l = document.getElementById('xonLoader');
     if (l && !l.classList.contains('hidden')) {
@@ -898,7 +898,15 @@ if (USE_WEB_VIDEO) {
       document.getElementById('playPauseBtn').textContent = v.paused ? 'Play' : 'Pause';
     });
     v.addEventListener('ended', function() { triggerUpNext(); });
-    v.addEventListener('playing', function() { clearWebPlayTimer(); hideXonLoader(); });
+    v.addEventListener('playing', function() {
+      clearWebPlayTimer();
+      hideXonLoader();
+      setTimeout(function() {
+        if (v.style.display !== 'none' && !v.paused && v.readyState >= 2 && v.videoWidth === 0) {
+          tryNextWebMirror('Video codec unsupported, trying another source...');
+        }
+      }, 2500);
+    });
     v.addEventListener('canplay', function() { clearWebPlayTimer(); hideXonLoader(); });
     v.addEventListener('error', function() {
       if (v.src || dashPlayer || hlsPlayer) {
