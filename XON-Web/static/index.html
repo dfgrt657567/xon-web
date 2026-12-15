@@ -969,8 +969,7 @@ function toggleAdultMode() {
   renderBrowse(state.tab === 'mylist');
 }
 function fetchAnikotoGenre(g) {
-  return fetch(ANIKOTO_API + '/api/genre/' + encodeURIComponent(g))
-    .then(r => r.json())
+  return xonFetchJson(ANIKOTO_API + '/api/genre/' + encodeURIComponent(g))
     .then(j => (((j && j.results && j.results.data) || (j && j.results) || [])).map(mapAnikotoCard))
     .catch(() => []);
 }
@@ -990,17 +989,31 @@ function mapAnikotoCard(a) {
     rating: a.rating || ''
   };
 }
+const _proxyCbs = {};
+let _proxySeq = 1;
+function xonFetchJson(url) {
+  if (window.chrome && window.chrome.webview) {
+    return new Promise((resolve, reject) => {
+      const rid = String(_proxySeq++);
+      _proxyCbs[rid] = (ok, body) => {
+        if (!ok || !body) { reject(new Error('proxy_get failed')); return; }
+        try { resolve(JSON.parse(body)); } catch (e) { reject(e); }
+      };
+      window.chrome.webview.postMessage({ cmd: 'proxy_get', req_id: rid, url });
+    });
+  }
+  return fetch(url).then(r => r.json());
+}
+
 function fetchAnikotoSearch(q) {
-  return fetch(ANIKOTO_API + '/api/search?keyword=' + encodeURIComponent(q))
-    .then(r => r.json())
+  return xonFetchJson(ANIKOTO_API + '/api/search?keyword=' + encodeURIComponent(q))
     .then(j => {
       const arr = (j && j.results && j.results.data) || [];
       return arr.map(mapAnikotoCard);
     }).catch(() => []);
 }
 function fetchAnikotoTrending() {
-  return fetch(ANIKOTO_API + '/api/trending')
-    .then(r => r.json())
+  return xonFetchJson(ANIKOTO_API + '/api/trending')
     .then(j => ((j && j.results) || []).map(mapAnikotoCard))
     .catch(() => []);
 }
@@ -1091,8 +1104,8 @@ function onVideoTap(ev) {
 function send(obj) {
   if (obj.cmd === 'details' && obj.provider === 'anikoto') {
     Promise.all([
-      fetch(ANIKOTO_API + '/api/info?id=' + encodeURIComponent(obj.id)).then(r => r.json()).catch(() => ({})),
-      fetch(ANIKOTO_API + '/api/episodes/' + encodeURIComponent(obj.id)).then(r => r.json()).catch(() => ({}))
+      xonFetchJson(ANIKOTO_API + '/api/info?id=' + encodeURIComponent(obj.id)).catch(() => ({})),
+      xonFetchJson(ANIKOTO_API + '/api/episodes/' + encodeURIComponent(obj.id)).catch(() => ({}))
     ]).then(([infoJ, epJ]) => {
       const info = (infoJ && infoJ.results) || {};
       const epArr = (epJ && epJ.results && epJ.results.episodes) || [];
@@ -1135,8 +1148,7 @@ function send(obj) {
       handleNativeMessage({ type: 'streams', ok: true, data: [], subtitles: [] });
       return;
     }
-    fetch(ANIKOTO_API + '/api/servers?ids=' + encodeURIComponent(sids))
-      .then(r => r.json())
+    xonFetchJson(ANIKOTO_API + '/api/servers?ids=' + encodeURIComponent(sids))
       .then(j => {
         const srvs = (j && j.results) || [];
         const rels = srvs.map(s => ({
@@ -1158,8 +1170,7 @@ function send(obj) {
   if (obj.cmd === 'play' && obj.release && obj.release.provider === 'anikoto') {
     const lid = obj.mirror && obj.mirror.resolver_url;
     if (!lid) { tryNextWebMirror('Missing anime link'); return; }
-    fetch(ANIKOTO_API + '/api/stream?id=' + encodeURIComponent(lid))
-      .then(r => r.json())
+    xonFetchJson(ANIKOTO_API + '/api/stream?id=' + encodeURIComponent(lid))
       .then(j => {
         const url = j && j.results && j.results.url;
         if (url) playAnimeEmbed(url);
@@ -1396,7 +1407,7 @@ function mergePendingAnime() {
   const seen = new Set(state.catalog.map(x => x.id && x.id.value));
   const extra = state.pendingAnimeResults.filter(x => x.id && !seen.has(x.id.value));
   if (extra.length) {
-    state.catalog = state.catalog.concat(extra);
+    state.catalog = extra.concat(state.catalog);
     applyCategoryFilter();
     if (document.getElementById('browseView').style.display !== 'none') {
       renderBrowse(state.tab === 'mylist');
@@ -2148,6 +2159,9 @@ function handleNativeMessage(msg) {
     tryNextWebMirror(msg.error || 'Mirror failed');
   } else if (msg.type === 'seek_toast') {
     showSeekToast(msg.side || 'R');
+  } else if (msg.type === 'proxy_get_res') {
+    const cb = _proxyCbs[msg.req_id];
+    if (cb) { delete _proxyCbs[msg.req_id]; cb(!!msg.ok, msg.body || ''); }
   } else if (msg.type === 'toggle_hud') {
     toggleHud();
   }
