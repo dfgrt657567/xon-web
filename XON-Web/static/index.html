@@ -30,15 +30,17 @@
 
   /* Gaming Top Navbar */
   .navbar {
-    height: 66px;
-    padding: 0 24px;
+    min-height: 64px;
+    padding: 10px 18px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 10px 16px;
     background: linear-gradient(90deg, #090b12 0%, #0e111b 100%);
     border-bottom: 1px solid rgba(255, 30, 66, 0.25);
   }
-  .nav-left { display: flex; align-items: center; gap: 22px; }
+  .nav-left { display: flex; align-items: center; gap: 14px; min-width: 0; flex-wrap: wrap; }
   .brand {
     display: flex; align-items: center; gap: 10px;
     font-size: 23px; font-weight: 900; letter-spacing: 3px;
@@ -51,7 +53,7 @@
     clip-path: polygon(25% 0%, 100% 0%, 75% 100%, 0% 100%);
   }
   .brand span { color: var(--cyan); }
-  .nav-pills { display: flex; gap: 6px; }
+  .nav-pills { display: flex; gap: 4px; flex-wrap: wrap; }
   .pill-btn {
     background: transparent;
     color: var(--muted);
@@ -72,7 +74,7 @@
     color: #fff;
     border-color: var(--accent);
   }
-  .nav-right { display: flex; align-items: center; gap: 10px; }
+  .nav-right { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 280px; justify-content: flex-end; max-width: 460px; }
   .adult-btn {
     background: rgba(255,255,255,0.06);
     border: 1px solid rgba(255,255,255,0.16);
@@ -94,12 +96,13 @@
     box-shadow: 0 0 14px rgba(255,30,66,0.35);
   }
   .search-wrap {
-    display: flex; align-items: center; gap: 6px;
-    background: rgba(18, 22, 34, 0.88);
+    display: flex; align-items: center; gap: 8px;
+    flex: 1; min-width: 0;
+    background: rgba(18, 22, 34, 0.92);
     backdrop-filter: blur(12px);
     border: 1px solid rgba(0, 229, 255, 0.28);
     border-radius: 999px;
-    padding: 5px 6px 5px 14px;
+    padding: 4px 5px 4px 12px;
     transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
   }
   .search-wrap:focus-within {
@@ -107,10 +110,10 @@
     background: rgba(22, 28, 44, 0.98);
     box-shadow: 0 0 0 3px rgba(0, 229, 255, 0.14), 0 8px 24px rgba(0, 229, 255, 0.14);
   }
-  .search-ico { font-size: 14px; opacity: 0.75; user-select: none; }
+  .search-ico { display: inline-flex; align-items: center; color: var(--cyan); opacity: 0.85; flex-shrink: 0; }
   .search-wrap input {
     background: transparent; border: none; outline: none;
-    color: var(--text); font-size: 13px; width: 170px;
+    color: var(--text); font-size: 13px; flex: 1; min-width: 0; width: 100%;
   }
   .search-clear {
     display: none; align-items: center; justify-content: center;
@@ -622,8 +625,8 @@
     <div class="nav-right">
       <button class="adult-btn" id="adultToggleBtn" onclick="toggleAdultMode()" title="Toggle 18+ Content">🔞 18+: OFF</button>
       <div class="search-wrap">
-        <span class="search-ico">&#128269;</span>
-        <input id="searchInput" type="text" placeholder="Search movies, series, anime..."
+        <span class="search-ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
+        <input id="searchInput" type="text" placeholder="Search movies, anime..."
           onfocus="onSearchFocus()"
           oninput="onSearchInput(this.value)"
           onkeydown="onSearchKey(event)" />
