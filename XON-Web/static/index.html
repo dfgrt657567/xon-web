@@ -1382,10 +1382,35 @@ function saveRecentSearch(q) {
   setJsonLS(LS_RECENT, arr.slice(0, 6));
 }
 
-function doSearch(customQuery) {
+function sortSearchResults(items, q) {
+  const ql = String(q || '').trim().toLowerCase();
+  if (!ql) return items;
+  const words = ql.split(/\s+/).filter(Boolean);
+  const preferAnime = ql === 'anime' || state.category === 'Anime';
+  return items.slice().sort((a, b) => {
+    const score = (it) => {
+      const t = String(it.title || '').toLowerCase();
+      const prov = it.id && it.id.provider;
+      let s = 0;
+      if (t === ql) s += 1000;
+      else if (t.startsWith(ql)) s += 500;
+      else if (t.indexOf(ql) !== -1) s += 250;
+      if (words.length > 1 && words.every(w => t.indexOf(w) !== -1)) s += 120;
+      if (preferAnime && prov === 'anikoto') s += 150;
+      else if (!preferAnime && prov !== 'anikoto') s += 40;
+      return s;
+    };
+    return score(b) - score(a);
+  });
+}
+
+function doSearch(customQuery, fromCategory) {
   const q = (customQuery !== undefined ? customQuery : document.getElementById('searchInput').value).trim();
   if (!q) return;
   if (customQuery !== undefined) document.getElementById('searchInput').value = q;
+  if (!fromCategory) state.category = 'all';
+  state.searchQuery = q;
+  state.backendSearchDone = false;
   const clr = document.getElementById('searchClearBtn');
   if (clr) clr.style.display = 'inline-flex';
   saveRecentSearch(q);
@@ -1394,7 +1419,7 @@ function doSearch(customQuery) {
   document.getElementById('detailsView').style.display = 'none';
   document.getElementById('browseView').style.display = 'block';
   document.getElementById('browseView').innerHTML = `<div class="loading-box">Auto-searching "${esc(q)}" across Movies, Series & Anime...</div>`;
-  state.lastAction = () => doSearch(q);
+  state.lastAction = () => doSearch(q, fromCategory);
   state.pendingAnimeResults = [];
   if (q.toLowerCase() === 'anime') {
     Promise.all([fetchAnikotoTrending(), fetchAnikotoSearch('naruto')]).then(([t, n]) => {
@@ -1416,11 +1441,11 @@ function doSearch(customQuery) {
 }
 
 function mergePendingAnime() {
-  if (!state.pendingAnimeResults || !state.pendingAnimeResults.length) return;
-  const seen = new Set(state.catalog.map(x => x.id && x.id.value));
-  const extra = state.pendingAnimeResults.filter(x => x.id && !seen.has(x.id.value));
+  if (!state.backendSearchDone || !state.pendingAnimeResults || !state.pendingAnimeResults.length) return;
+  const seen = new Set(state.catalog.map(x => `${x.id && x.id.provider}:${x.id && x.id.value}`));
+  const extra = state.pendingAnimeResults.filter(x => x.id && !seen.has(`${x.id.provider}:${x.id.value}`));
   if (extra.length) {
-    state.catalog = extra.concat(state.catalog);
+    state.catalog = sortSearchResults(state.catalog.concat(extra), state.searchQuery);
     applyCategoryFilter();
     if (document.getElementById('browseView').style.display !== 'none') {
       renderBrowse(state.tab === 'mylist');
@@ -1435,7 +1460,7 @@ function selectCategory(catId, mode) {
   }
   state.category = catId;
   if (mode === 'search') {
-    doSearch(catId === '18+ Adult' ? '18+ Adult' : catId);
+    doSearch(catId === '18+ Adult' ? '18+ Adult' : catId, true);
   } else {
     applyCategoryFilter();
     renderBrowse(state.tab === 'mylist');
@@ -2118,8 +2143,12 @@ window.addEventListener('keydown', (e) => {
 function handleNativeMessage(msg) {
   if (!msg || !msg.type) return;
   if (msg.type === 'catalog') {
+    state.backendSearchDone = true;
     if (!msg.ok) { showError(msg.error || 'Failed to load catalog'); state.catalog = []; }
     else { showError(''); state.catalog = msg.data || []; }
+    if (state.tab === 'search' && state.searchQuery) {
+      state.catalog = sortSearchResults(state.catalog, state.searchQuery);
+    }
     mergePendingAnime();
     applyCategoryFilter();
     renderBrowse(false);
